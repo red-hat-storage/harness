@@ -4,11 +4,12 @@ description: >
   Create or update a Polarion test case. Create mode reads a Python test
   function or deployment conf YAML file to extract steps and creates the
   work item. Update mode posts steps or adds links to an existing work
-  item. The Polarion project is controlled by the POLARION_PROJECT env
-  var (default: OpenShiftContainerStorage).
+  item. Excel mode reads test cases from a Test Plan spreadsheet and
+  creates Polarion work items in bulk. The Polarion project is controlled
+  by the POLARION_PROJECT env var (default: OpenShiftContainerStorage).
 allowed_prompts:
   - tool: Bash
-    prompt: "run create_polarion_tc.py or update_polarion_tc.py script"
+    prompt: "run create_polarion_tc.py, update_polarion_tc.py, or create_from_excel.py script"
   - tool: Edit
     prompt: "add polarion_id import and decorator to test file"
 ---
@@ -17,9 +18,10 @@ allowed_prompts:
 
 ## Overview
 
-Drives `create_polarion_tc.py` and `update_polarion_tc.py` (from the
-polarion-testcase repo) to create or update Polarion test cases. Shared
-logic lives in `polarion_tc_helpers.py` and constants in `constants.py`.
+Drives `create_polarion_tc.py`, `update_polarion_tc.py`, and
+`create_from_excel.py` (from the polarion-testcase repo) to create or
+update Polarion test cases. Shared logic lives in `polarion_tc_helpers.py`
+and constants in `constants.py`.
 
 **Create mode:** extracts steps from a Python test function or conf YAML file,
 creates the work item via the Polarion REST API, and adds the `@polarion_id`
@@ -28,6 +30,13 @@ decorator to the source file.
 **Update mode:** posts steps and/or adds a related work item link to an
 existing Polarion test case. Use when the test case already exists but is
 missing steps or a link.
+
+**Excel mode:** reads test cases from a Test Plan spreadsheet (Excel), creates
+Polarion work items for specified rows, links them to Linked Work Items,
+and writes the new Polarion ID back into the spreadsheet. All data
+extraction is done in Python (no AI tokens spent). Column positions are
+discovered dynamically from the header row, so the skill works with any
+spreadsheet that follows the standard column naming convention.
 
 For conf files (`.yaml`/`.yml`), the script handles everything natively —
 this skill simply passes the file path through and lets the script run
@@ -46,6 +55,11 @@ interactively. Conf files are only supported in create mode.
 /polarion-testcase update <OCS-ID> <file_path>::<test_name> [related=OCS-XXXX]
 /polarion-testcase update <OCS-ID> <file_path>::<ClassName>::<test_name> [related=OCS-XXXX]
 /polarion-testcase update <OCS-ID> steps-file=<path> [related=OCS-XXXX]
+
+# Excel mode:
+/polarion-testcase excel <excel_path> row=<N> [sheet=<name>]
+/polarion-testcase excel <excel_path> rows=<start>-<end> [sheet=<name>]
+/polarion-testcase excel <excel_path> row=<N> dry-run
 ```
 
 Examples:
@@ -64,6 +78,14 @@ Examples:
 # Parametrized tests:
 /polarion-testcase create tests/functional/z_cluster/test_foo.py::test_bar param=all
 /polarion-testcase create tests/functional/z_cluster/test_foo.py::test_bar param=0
+
+# Excel:
+/polarion-testcase excel /path/to/TestPlan.xlsx row=5
+/polarion-testcase excel /path/to/TestPlan.xlsx rows=2-20
+/polarion-testcase excel /path/to/TestPlan.xlsx rows=2-10 sheet="Test Plans  Cases"
+/polarion-testcase excel /path/to/TestPlan.xlsx row=5 dry-run
+/polarion-testcase excel /path/to/TestPlan.xlsx rows=100-150 no-link
+/polarion-testcase excel /path/to/TestPlan.xlsx rows=2-50 no-skip-existing
 
 # Update:
 /polarion-testcase update OCS-8221 related=OCS-7430
@@ -85,10 +107,13 @@ Usage:
   /polarion-testcase create <conf_file.yaml> [key=value ...]
   /polarion-testcase update <OCS-ID> [<file_path>::<test_name>] [related=OCS-XXXX]
   /polarion-testcase update <OCS-ID> [steps-file=<path>] [related=OCS-XXXX]
+  /polarion-testcase excel <excel_path> row=<N> [sheet=<name>] [dry-run]
+  /polarion-testcase excel <excel_path> rows=<start>-<end> [sheet=<name>] [dry-run]
 
 Modes:
   create               Create a new Polarion test case (required as first argument)
   update               Update an existing Polarion test case (required as first argument)
+  excel                Create test cases from a Test Plan Excel spreadsheet
 
 Create mode arguments:
   file_path            Path to the test .py file (optional if test name is unique)
@@ -134,6 +159,30 @@ Steps text format (for steps-file=*.txt):
   Optional section headers: Setup:, Steps:, Teardown:
   Freeform text is auto-converted via AI if no numbered steps found.
 
+Excel mode arguments:
+  excel_path           Path to the Excel (.xlsx) file
+  row=<N>              Single row number to process (1-based, row 1 is header)
+  rows=<start>-<end>   Row range to process (e.g. rows=2-20)
+  sheet=<name>         Sheet name (auto-detected from name if not given)
+  dry-run              Preview without creating anything in Polarion
+  no-link              Skip linking to Linked Work Items column
+  no-skip-existing     Process rows even if they already have a Polarion ID
+
+Excel column mapping (discovered dynamically from row 1 headers):
+  Column headers are matched by name pattern, NOT position, so columns
+  can be reordered without breaking the skill. Required columns:
+    "Title" (or falls back to "Test Case") — Polarion title
+    "Test case link to Polarion (ID)" or similar — write-back target
+  Other recognized columns:
+    "Feature Name / Link" — feature context for description
+    "Step #" — numbered test steps
+    "Expected Result" — paired with steps by position
+    "Importance" — critical/high/medium/low
+    "Automated" / "Automation" — automated/notautomated
+    "Description" — Polarion description
+    "Linked Work Items" — IDs to link (e.g. OCS-8419)
+    "Customer Scenario", "Tags" — read but not currently used
+
 What it does (create — test file):
   1. Resolves the test file path
   2. Extracts steps and generates expected results, shows preview for confirmation
@@ -152,6 +201,22 @@ What it does (create — conf file):
   file's header comments for the description, generates a title, previews, and
   writes deployment_id back into REPORTING.polarion in the YAML file.
 
+What it does (excel mode):
+  1. Opens the Excel file and auto-detects the test plan sheet
+  2. Reads row 1 headers and discovers column positions by name
+  3. For each row in the specified range:
+     a. Reads title, steps, expected results, importance, description
+     b. Parses numbered steps from the Steps column
+     c. Pairs steps with expected results by position
+     d. Creates Polarion work item via REST API (create_from_excel.py)
+     e. Posts test steps via API
+     f. Links to Linked Work Items from the spreadsheet
+     g. Writes new Polarion ID back to the Polarion ID column
+     h. Saves Excel file after each row (safe for partial runs)
+  4. Prints summary of created, skipped, and failed rows
+  All data extraction is done in Python — zero AI tokens spent.
+  Rows with an existing Polarion ID are skipped by default.
+
 What it does (update mode):
   1. Validates the work item ID
   2. If a test file or steps-file is specified: extracts steps, shows preview
@@ -160,6 +225,7 @@ What it does (update mode):
      missing (no docstring offer — the test case already exists)
 
 File structure:
+  create_from_excel.py — Excel mode entry point
   create_polarion_tc.py    — Create mode entry point
   update_polarion_tc.py    — Update mode entry point
   polarion_tc_helpers.py   — Shared helper functions (API, AST, steps, display)
@@ -188,9 +254,13 @@ Run install.sh first: ./install.sh --project /path/to/python-project
 ```
 Then stop.
 
+Derive the excel script path from the create script path:
+- `POLARION_EXCEL_SCRIPT_PATH` — `$(dirname $POLARION_SCRIPT_PATH)/create_from_excel.py`
+
 The create script is invoked via `python3 $POLARION_SCRIPT_PATH`. The update
-script is invoked via `python3 $POLARION_UPDATE_SCRIPT_PATH`. Both scripts
-automatically resolve relative `--test-path` values against
+script is invoked via `python3 $POLARION_UPDATE_SCRIPT_PATH`. The excel script
+is invoked via `python3 $POLARION_EXCEL_SCRIPT_PATH`. Both create and update
+scripts automatically resolve relative `--test-path` values against
 `POLARION_PROJECT_DIR` from the config, so callers can pass relative paths.
 Use `$POLARION_PROJECT_DIR` for grep lookups in Step 2.
 
@@ -199,12 +269,14 @@ Use `$POLARION_PROJECT_DIR` for grep lookups in Step 2.
 If no argument provided or argument is `help`, show help text and stop.
 
 **Parse the first positional token as the mode:**
-- Must be `create` or `update`. If anything else, print:
+- Must be `create`, `update`, or `excel`. If anything else, print:
   ```
-  Error: First argument must be 'create' or 'update'.
+  Error: First argument must be 'create', 'update', or 'excel'.
   Run /polarion-testcase help for usage.
   ```
   Then stop.
+
+**If mode is `excel`:** skip to the Excel Workflow section below.
 
 **If mode is `create`:**
 
@@ -870,3 +942,60 @@ mode is for a test case that already exists, so the only thing worth
 adding to the source is the ID that was previously missing.
 
 Then stop.
+
+---
+
+## Excel Workflow (EXCEL MODE)
+
+Skip this entire section if mode is `create` or `update`.
+
+### Step E1: Parse Excel Arguments
+
+Parse remaining arguments after `excel`:
+- First token (required): path to the Excel file (`.xlsx`)
+- `row=<N>` → single row to process (1-based, row 1 = header)
+- `rows=<start>-<end>` → row range to process
+- `sheet=<name>` → sheet name (optional — auto-detected if omitted)
+- `dry-run` (flag) → preview without creating anything
+- `no-link` (flag) → skip linking to Linked Work Items
+- `no-skip-existing` (flag) → process rows even if they already have a Polarion ID
+
+Either `row=` or `rows=` is required. If neither, print error and stop.
+
+### Step E2: Run the Excel Script
+
+The excel script does ALL the heavy lifting — column discovery, data
+extraction, step parsing, API calls, and Excel write-back. The skill
+runs the script and captures its output.
+
+Build and run the command:
+```bash
+python3 "$POLARION_EXCEL_SCRIPT_PATH" \
+    --excel-path '<excel_path>' \
+    [--row <N>] \
+    [--rows <start>-<end>] \
+    [--sheet '<sheet_name>'] \
+    [--dry-run] \
+    [--no-link] \
+    [--no-skip-existing]
+```
+
+Do NOT pipe stdin — the script runs non-interactively. It reads the
+Excel file, discovers columns from row 1 headers, and processes each
+row autonomously.
+
+Capture and display the full output. The script prints:
+- Column mapping discovered from headers
+- Preview of each row's data and steps
+- Creation results (IDs, URLs) or dry-run markers
+- Summary of created, skipped, and failed rows
+
+If the script exits non-zero, show the error and stop.
+
+### Step E3: Report Result
+
+The script already prints a comprehensive summary. Display it and stop.
+
+No file edits are needed — the script writes Polarion IDs directly back
+into the Excel file. No `@polarion_id` decorators are relevant since
+test cases come from a spreadsheet, not from Python test files.
