@@ -66,10 +66,20 @@ if [ -n "$TOKEN" ]; then
     echo "Token saved to $TOKEN_FILE (mode 600)"
 fi
 
+# Install openpyxl for Excel mode (if not already installed)
+if python3 -c "import openpyxl" 2>/dev/null; then
+    echo "openpyxl: already installed"
+else
+    echo "Installing openpyxl (required for Excel mode)..."
+    pip3 install openpyxl --quiet 2>/dev/null || pip install openpyxl --quiet 2>/dev/null || \
+        echo "WARNING: Failed to install openpyxl. Install manually: pip install openpyxl"
+fi
+
 echo ""
 echo "Done."
 echo "  Skill:   $SKILL_DIR/SKILL.md"
-echo "  Script:  $REPO_DIR/create_polarion_tc.py"
+echo "  Scripts: $REPO_DIR/create_polarion_tc.py"
+echo "           $REPO_DIR/create_from_excel.py"
 echo "  Project: $PROJECT_DIR"
 if [ -z "$TOKEN" ] && [ ! -f "$TOKEN_FILE" ]; then
     echo ""
